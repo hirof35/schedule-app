@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <title>スケジュールアプリ (Web + JWT)</title>
+  <style>
+    body { font-family: sans-serif; max-width: 600px; margin: 2rem auto; }
+    input, button { padding: 6px 10px; margin: 4px 2px; }
+    ul { list-style: none; padding: 0; }
+    li { display: flex; justify-content: space-between; align-items: center; padding: 8px; border-bottom: 1px solid #ddd; gap: 8px; }
+    .meta { flex: 1; }
+    .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; }
+    .error { color: #c00; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <div id="auth-section">
+    <h2>ログイン / 新規登録</h2>
+    <div>
+      <input type="email" id="email" placeholder="メールアドレス">
+      <input type="password" id="password" placeholder="パスワード（6文字以上）">
+    </div>
+    <div>
+      <button onclick="authAction('login')">ログイン</button>
+      <button onclick="authAction('register')">新規登録</button>
+    </div>
+    <div id="auth-error" class="error"></div>
+  </div>
+
+  <div id="app-section" style="display: none;">
+    <div class="topbar">
+      <span id="current-user"></span>
+      <button onclick="logout()">ログアウト</button>
+    </div>
+
+    <h2>スケジュール管理</h2>
+    <div>
+      <input type="text" id="title" placeholder="予定のタイトル">
+      <input type="datetime-local" id="date">
+      <button onclick="addSchedule()">追加</button>
+    </div>
+    <ul id="list"></ul>
+  </div>
+
+  <script>
+    const API_BASE = 'http://localhost:8080/api';
+    let schedulesCache = [];
+    let editingId = null;
+
+    function getToken() {
+      return sessionStorage.getItem('jwt_token');
+    }
+
+    function setSession(token, email) {
+      sessionStorage.setItem('jwt_token', token);
+      sessionStorage.setItem('user_email', email);
+    }
+
+    function clearSession() {
+      sessionStorage.removeItem('jwt_token');
+      sessionStorage.removeItem('user_email');
+    }
+
+    function authHeaders() {
+      return {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${getToken()}`
+      };
+    }
+
+    function updateView() {
+      const token = getToken();
+      const authSec = document.getElementById('auth-section');
+      const appSec = document.getElementById('app-section');
+      if (token) {
+        authSec.style.display = 'none';
+        appSec.style.display = 'block';
+        document.getElementById('current-user').textContent = `ログイン中: ${sessionStorage.getItem('user_email') || ''}`;
+        fetchSchedules();
+      } else {
+        authSec.style.display = 'block';
+        appSec.style.display = 'none';
+      }
+    }
+
+    async function authAction(mode) {
+      const email = document.getElementById('email').value.trim();
+      const password = document.getElementById('password').value;
+      const errEl = document.getElementById('auth-error');
+      errEl.textContent = '';
+
+      const res = await fetch(`${API_BASE}/${mode}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password })
+      });
+
+      if (!res.ok) {
+        errEl.textContent = await res.text();
+        return;
+      }
+
+      const data = await res.json();
+      setSession(data.token, data.email);
+      document.getElementById('password').value = '';
+      updateView();
+    }
+
+    function logout() {
+      clearSession();
+      schedulesCache = [];
+      editingId = null;
+      updateView();
+    }
+
+    function toInputDatetime(dbDate) {
+      return dbDate.replace(' ', 'T').slice(0, 16);
+    }
+
+    function toApiDatetime(inputVal) {
+      return inputVal.replace('T', ' ').slice(0, 16);
+    }
+
+    function escapeHtml(str) {
+      return str.replace(/[&<>"']/g, m => ({
+        '&': '&', '<': '<', '>': '>', '"': '"', "'": '''
+      }[m]));
+    }
+
+    async function fetchSchedules() {
+      const res = await fetch(`${API_BASE}/schedules`, {
+        headers: { 'Authorization': `Bearer ${getToken()}` }
+      });
+      if (res.status === 401) {
+        logout();
+        return;
+      }
+      schedulesCache = await res.json();
+      renderList();
+    }
+
+    function renderList() {
+      const list = document.getElementById('list');
+      list.innerHTML = schedulesCache.map(s => {
+        if (s.id === editingId) {
+          return `
+            <li>
+              <div class="meta">
+                <input type="text" id="edit-title-${s.id}" value="${escapeHtml(s.title)}">
+                <input type="datetime-local" id="edit-date-${s.id}" value="${toInputDatetime(s.date)}">
+              </div>
+              <div>
+                <button onclick="saveSchedule(${s.id})">保存</button>
+                <button onclick="cancelEdit()">キャンセル</button>
+              </div>
+            </li>
+          `;
+        }
+        return `
+          <li>
+            <div class="meta">
+              <strong>${escapeHtml(s.date)}</strong> - ${escapeHtml(s.title)}
+            </div>
+            <div>
+              <button onclick="startEdit(${s.id})">編集</button>
+              <button onclick="deleteSchedule(${s.id})">削除</button>
+            </div>
+          </li>
+        `;
+      }).join('');
+    }
+
+    async function addSchedule() {
+      const titleInput = document.getElementById('title');
+      const dateInput = document.getElementById('date');
+      const title = titleInput.value.trim();
+      const date = toApiDatetime(dateInput.value);
+      if (!title || !date) return;
+
+      await fetch(`${API_BASE}/schedules`, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ title, date })
+      });
+
+      titleInput.value = '';
+      await fetchSchedules();
+    }
+
+    function startEdit(id) {
+      editingId = id;
+      renderList();
+    }
+
+    function cancelEdit() {
+      editingId = null;
+      renderList();
+    }
+
+    async function saveSchedule(id) {
+      const title = document.getElementById(`edit-title-${id}`).value.trim();
+      const date = toApiDatetime(document.getElementById(`edit-date-${id}`).value);
+      if (!title || !date) return;
+
+      await fetch(`${API_BASE}/schedules/${id}`, {
+        method: 'PUT',
+        headers: authHeaders(),
+        body: JSON.stringify({ title, date })
+      });
+
+      editingId = null;
+      await fetchSchedules();
+    }
+
+    async function deleteSchedule(id) {
+      await fetch(`${API_BASE}/schedules/${id}`, {
+        method: 'DELETE',
+        headers: { 'Authorization': `Bearer ${getToken()}` }
+      });
+      if (editingId === id) {
+        editingId = null;
+      }
+      await fetchSchedules();
+    }
+
+    updateView();
+  </script>
+</body>
+</html>
